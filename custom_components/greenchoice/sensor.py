@@ -15,6 +15,7 @@ from homeassistant.const import (
     UnitOfVolume,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
@@ -31,7 +32,7 @@ from custom_components.greenchoice.ha_external_statistics.statistics_mixin impor
 )
 
 from .api import ApiError, GreenchoiceApi, NotFoundError
-from .auth import LoginError
+from .auth import InvalidCredentialsError, LoginError
 from .const import DEFAULT_NAME, DOMAIN
 from .hourly_statistics import _day_start_utc, _make_statistics
 from .model import SensorUpdate
@@ -133,12 +134,19 @@ class GreenchoiceDataUpdateCoordinator(
                 if "recorder" in self.hass.config.components:
                     try:
                         await self.async_run_statistics_update()
-                    except Exception as err:
-                        _LOGGER.debug(
-                            "Hourly statistics import failed: %s", err, exc_info=True
+                    except UpdateFailed as err:
+                        # The sensors do not depend on the statistics.
+                        _LOGGER.warning(
+                            "Hourly statistics import failed, retrying on the next "
+                            "update: %s",
+                            err,
                         )
 
                 return data
+        except InvalidCredentialsError as exception:
+            raise ConfigEntryAuthFailed(
+                "Greenchoice refused the stored credentials"
+            ) from exception
         except (ApiError, LoginError) as exception:
             # Expected upstream failures: let the coordinator log them concisely
             # and retry. Anything else propagates so Home Assistant logs a full
@@ -169,6 +177,11 @@ class GreenchoiceDataUpdateCoordinator(
             # Retried on every update, so a warning here would repeat each time.
             _LOGGER.debug("Hourly data for %s not found — will retry", day)
             return None
+        except InvalidCredentialsError as exc:
+            # The session expired mid-run and could not be renewed.
+            raise ConfigEntryAuthFailed(
+                "Greenchoice refused the stored credentials"
+            ) from exc
 
         items = sorted(consumptions.periods, key=lambda x: x.consumed_on)
         electricity_items = [item for item in items if item.electricity]

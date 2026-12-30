@@ -10,6 +10,14 @@ class LoginError(Exception):
     pass
 
 
+class InvalidCredentialsError(LoginError):
+    """Greenchoice refused the email or password.
+
+    Every other ``LoginError`` can be an outage or a changed login page, which a
+    new password does not fix.
+    """
+
+
 class Auth:
     def __init__(self, base_url: str, username: str, password: str):
         self.base_url = base_url
@@ -35,7 +43,12 @@ class Auth:
     async def __aenter__(self):
         """Async context manager entry."""
         self._session = aiohttp.ClientSession()
-        await self.refresh_session()  # Authenticate on entry
+        try:
+            await self.refresh_session()  # Authenticate on entry
+        except BaseException:
+            # __aexit__ does not run when entering fails.
+            await self.close_session()
+            raise
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -131,10 +144,13 @@ class Auth:
             login_response = await auth_page.json()
 
         # Handle the JSON response with redirect URI
-        if login_response.get("validationProblemDetails"):
-            raise LoginError(
-                f"Login validation failed: {login_response['validationProblemDetails']}"
+        if problem := login_response.get("validationProblemDetails"):
+            error = (
+                InvalidCredentialsError
+                if "Credentials" in problem.get("errors", {})
+                else LoginError
             )
+            raise error(f"Login validation failed: {problem}")
 
         redirect_uri = login_response.get("redirectUri")
         if not redirect_uri:

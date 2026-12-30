@@ -6,16 +6,19 @@ import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.components.recorder import Recorder, get_instance
 from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.components.recorder.tasks import RecorderTask
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
 
 from custom_components.greenchoice.api import GreenchoiceApi
+from custom_components.greenchoice.auth import InvalidCredentialsError
 from custom_components.greenchoice.sensor import GreenchoiceDataUpdateCoordinator
 from tests.conftest import make_consumptions_payload, stat_sum
 
@@ -204,6 +207,21 @@ async def test_import_404_day_is_skipped_without_warning(
     assert mock_import_statistics.call_count == 4
     consumption_stats = mock_import_statistics.call_args_list[0].args[2]
     assert stat_sum(consumption_stats[-1]) == pytest.approx(2.0)
+
+
+async def test_refused_credentials_stop_the_import(hass, mock_api, entry_factory):
+    """A session that cannot be renewed is not a day to skip: nothing later can work."""
+    entry = entry_factory("abc123_refused")
+    mock_api()
+
+    get_consumptions = AsyncMock(side_effect=InvalidCredentialsError("refused"))
+    with (
+        patch.object(GreenchoiceApi, "get_consumptions", get_consumptions),
+        pytest.raises(ConfigEntryAuthFailed),
+    ):
+        await _run_update(hass, entry)
+
+    get_consumptions.assert_awaited_once()
 
 
 @pytest.mark.asyncio

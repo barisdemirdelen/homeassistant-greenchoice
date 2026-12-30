@@ -23,6 +23,7 @@ uv run pytest -q
 
 - Base `https://mijn.greenchoice.nl`. Each endpoint's model in `model.py` has a nested `Request.build_url()`.
 - Endpoints: `v2/account`, `v2/.../meter-readings/{year}/`, `v3/.../rate-details?Start=&End=`, `v3/.../consumptions?interval=Hour&start=&end=` (always a one-day range).
+- A refused login is a 200 from `sso.greenchoice.nl/api/login` with `validationProblemDetails.errors.Credentials`; only that raises `InvalidCredentialsError` and asks the user for a new password. Past login failures with 400, 404 and 500 were outages or API changes.
 - `request()` turns a 404 into `{}` unless called with `raise_not_found=True`, which raises `NotFoundError`. Rate-details and consumptions use `raise_not_found`.
 - Consumptions:
   - A day without data is a 200 with 24 periods and `products: []`.

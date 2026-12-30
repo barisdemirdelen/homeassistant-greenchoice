@@ -16,10 +16,21 @@
           "profile": "Address",
           "name": "Sensor Name (optional)"
         }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Greenchoice",
+        "description": "Greenchoice no longer accepts the stored password for {email}. Please enter the current one.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
+    "abort": {
+      "reauth_successful": "Re-authentication was successful."
+    },
     "error": {
-      "cannot_connect": "Failed to connect to Greenchoice. Please check your credentials.",
+      "invalid_auth": "Invalid email or password.",
+      "cannot_connect": "Failed to connect to Greenchoice. Please try again later.",
       "no_profiles": "No profiles found for this account.",
       "invalid_profile": "Invalid profile selection.",
       "unknown": "Unknown error occurred."
