@@ -46,11 +46,11 @@ class ApiError(Exception):
 class NotFoundError(Exception):
     """A 404 the caller asked to see.
 
-    Most endpoints treat 404 as "nothing here" and get an empty response, but
+    By default a 404 reads as "nothing here" and gives an empty response, but
     for rate-details a 404 is the answer: no agreement covers the requested
     date. For consumptions, empty days are a 200, so a 404 is worth seeing.
     Collapsing either would make the case indistinguishable from a retired
-    endpoint.
+    endpoint. For meter readings, a 404 means trying the previous year.
     """
 
 
@@ -188,18 +188,34 @@ class GreenchoiceApi:
         self.agreement_id = preferences.agreement_id
 
     async def get_meter_readings(self) -> MeterReadings:
+        """This year's meter readings, or last year's while this year has none.
 
+        Readings arrive a day or two late, so every new year starts empty.
+        """
         if not self.customer_number or not self.agreement_id:
             raise ApiError("Can not find customer_number or agreement_id for request")
 
-        meter_json = await self.request(
-            MeterReadings.Request(
-                customer_number=self.customer_number,
-                agreement_id=self.agreement_id,
-                year=datetime.now(SUPPLIER_TZ).year,
-            ).build_url(),
-        )
-        return MeterReadings.model_validate(meter_json)
+        this_year = datetime.now(SUPPLIER_TZ).year
+        readings: MeterReadings | None = None
+        for year in (this_year, this_year - 1):
+            try:
+                meter_json = await self.request(
+                    MeterReadings.Request(
+                        customer_number=self.customer_number,
+                        agreement_id=self.agreement_id,
+                        year=year,
+                    ).build_url(),
+                    raise_not_found=True,
+                )
+            except NotFoundError:
+                continue
+            readings = MeterReadings.model_validate(meter_json)
+            if readings.last_electricity_reading or readings.last_gas_reading:
+                return readings
+
+        if readings is None:
+            raise ApiError(f"No meter readings for {this_year - 1} or {this_year}")
+        return readings
 
     async def get_rates(self) -> Rates:
         """Rates in effect today.
