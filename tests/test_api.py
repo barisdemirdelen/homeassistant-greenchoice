@@ -117,15 +117,15 @@ async def test_update_request_with_agreement_id(
     }
 
 
-def _meter_readings(year: int, *rows: tuple[str, int, int]) -> dict:
+def _meter_readings(year: int, *rows: tuple[str, int | None, int | None]) -> dict:
     """A meter-readings response; *rows* are (date, normal consumption, gas)."""
     readings = [
         {
             "readingDate": f"{day}T00:00:00",
             "normalConsumption": normal,
-            "offPeakConsumption": 0,
-            "normalFeedIn": 0,
-            "offPeakFeedIn": 0,
+            "offPeakConsumption": None,
+            "normalFeedIn": None,
+            "offPeakFeedIn": None,
             "gas": gas,
         }
         for day, normal, gas in rows
@@ -181,6 +181,29 @@ async def test_last_years_readings_stay_until_the_new_year_has_any(
     assert result.electricity_reading_date == datetime.datetime(2026, 12, 31)
     assert result.gas_consumption == 10
     assert result.gas_reading_date == datetime.datetime(2026, 12, 31)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("normal", "gas"), [(105, None), (None, 12)], ids=["electricity", "gas"]
+)
+async def test_one_fuel_is_enough_to_move_to_the_new_year(
+    mock_api, freezer, normal, gas
+):
+    """A single-fuel agreement must not stay on last year's readings."""
+    freezer.move_to("2027-01-03T12:00:00Z")
+    mock_api(
+        meter_readings={
+            2026: _meter_readings(2026, ("2026-12-31", 100, 10)),
+            2027: _meter_readings(2027, ("2027-01-01", normal, gas)),
+        }
+    )
+
+    async with GreenchoiceApi("fake_user", "fake_password") as greenchoice_api:
+        result = await greenchoice_api.update()
+
+    assert result.electricity_consumption_normal == normal
+    assert result.gas_consumption == gas
 
 
 @pytest.mark.asyncio

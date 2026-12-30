@@ -26,7 +26,8 @@ BASE_URL = "https://mijn.greenchoice.nl"
 
 # Rates change on Dutch calendar days, so "today" must be local to the
 # supplier: between midnight and 01:00/02:00 CET/CEST, UTC is still yesterday
-# and would return the previous day's rate on a tariff-change date.
+# and would return the previous day's rate on a tariff-change date. Meter
+# readings are requested per calendar year, with the same boundary.
 SUPPLIER_TZ = ZoneInfo("Europe/Amsterdam")
 
 T = TypeVar("T", bound=BaseModel)
@@ -140,7 +141,7 @@ class GreenchoiceApi:
 
     @staticmethod
     def _on_404(endpoint: str, raise_not_found: bool) -> dict:
-        """Most endpoints read 404 as "nothing here"; some callers need to see it."""
+        """A 404 reads as "nothing here", unless the caller asks to see it."""
         if raise_not_found:
             raise NotFoundError(endpoint)
         return {}
