@@ -38,6 +38,9 @@ The integration uses Home Assistant's config flow for easy setup through the UI.
 4. Select your contract address from the options. Optionally fill in:
     - **Sensor Name**: Custom name for this instance (optional, defaults to "Greenchoice")
 
+If Greenchoice later refuses the stored password, for example after you changed it, Home Assistant asks for the new one
+under **Settings** > **Devices & Services**.
+
 ### Multiple Contracts
 
 You can add multiple Greenchoice integrations for different contracts or accounts:
