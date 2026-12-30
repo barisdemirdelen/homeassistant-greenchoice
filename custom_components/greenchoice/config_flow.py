@@ -3,12 +3,13 @@
 import logging
 from typing import Any
 
-import voluptuous as vol
+import probatio
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_EMAIL, CONF_NAME, CONF_PASSWORD
 
 from .api import GreenchoiceApi
+from .auth import InvalidCredentialsError
 from .const import (
     CONF_AGREEMENT_ID,
     CONF_CUSTOMER_NUMBER,
@@ -55,16 +56,18 @@ class GreenchoiceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     # Move to profile selection step
                     return await self.async_step_profile()
 
+            except InvalidCredentialsError:
+                errors["base"] = "invalid_auth"
             except Exception:
                 _LOGGER.exception("Authentication failed")
                 errors["base"] = "cannot_connect"
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
-                    vol.Required(CONF_EMAIL): str,
-                    vol.Required(CONF_PASSWORD): str,
+                    probatio.Required(CONF_EMAIL): str,
+                    probatio.Required(CONF_PASSWORD): str,
                 }
             ),
             errors=errors,
@@ -122,15 +125,49 @@ class GreenchoiceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="profile",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
-                    vol.Required(CONF_PROFILE): vol.In(profile_options),
-                    vol.Optional(
+                    probatio.Required(CONF_PROFILE): probatio.In(profile_options),
+                    probatio.Optional(
                         "name", description="Custom name for this integration"
                     ): str,
                 }
             ),
             errors=errors,
+        )
+
+    async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
+        """Start reauthentication after Greenchoice refused the stored credentials."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the account's current password."""
+        errors: dict[str, str] = {}
+        entry = self._get_reauth_entry()
+
+        if user_input is not None:
+            password = user_input[CONF_PASSWORD]
+            try:
+                # Opening the session logs in, which is all there is to check.
+                async with GreenchoiceApi(entry.data[CONF_EMAIL], password):
+                    pass
+            except InvalidCredentialsError:
+                errors["base"] = "invalid_auth"
+            except Exception:
+                _LOGGER.exception("Reauthentication failed")
+                errors["base"] = "cannot_connect"
+            else:
+                return self.async_update_reload_and_abort(
+                    entry, data_updates={CONF_PASSWORD: password}
+                )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=probatio.Schema({probatio.Required(CONF_PASSWORD): str}),
+            errors=errors,
+            description_placeholders={CONF_EMAIL: entry.data[CONF_EMAIL]},
         )
 
     def _get_profile_key(self, profile: Profile) -> str:

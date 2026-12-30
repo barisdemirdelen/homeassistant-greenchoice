@@ -14,7 +14,8 @@ from homeassistant.const import (
     UnitOfEnergy,
     UnitOfVolume,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
@@ -30,8 +31,8 @@ from custom_components.greenchoice.ha_external_statistics.statistics_mixin impor
     StatisticsLoopMixin,
 )
 
-from .api import ApiError, GreenchoiceApi
-from .auth import LoginError
+from .api import ApiError, GreenchoiceApi, NotFoundError
+from .auth import InvalidCredentialsError, LoginError
 from .const import DEFAULT_NAME, DOMAIN
 from .hourly_statistics import _day_start_utc, _make_statistics
 from .model import SensorUpdate
@@ -133,12 +134,19 @@ class GreenchoiceDataUpdateCoordinator(
                 if "recorder" in self.hass.config.components:
                     try:
                         await self.async_run_statistics_update()
-                    except Exception as err:
-                        _LOGGER.debug(
-                            "Hourly statistics import failed: %s", err, exc_info=True
+                    except UpdateFailed as err:
+                        # The sensors do not depend on the statistics.
+                        _LOGGER.warning(
+                            "Hourly statistics import failed, retrying on the next "
+                            "update: %s",
+                            err,
                         )
 
                 return data
+        except InvalidCredentialsError as exception:
+            raise ConfigEntryAuthFailed(
+                "Greenchoice refused the stored credentials"
+            ) from exception
         except (ApiError, LoginError) as exception:
             # Expected upstream failures: let the coordinator log them concisely
             # and retry. Anything else propagates so Home Assistant logs a full
@@ -163,8 +171,19 @@ class GreenchoiceDataUpdateCoordinator(
         ) or DOMAIN
         electricity_stats, gas_stats = _make_statistics(self.config_entry, config_name)
 
-        consumptions = await self.api.get_consumptions(interval="Hour", start=day)
-        items = sorted(consumptions.consumption_costs, key=lambda x: x.consumed_on)
+        try:
+            consumptions = await self.api.get_consumptions(interval="Hour", start=day)
+        except NotFoundError:
+            # Retried on every update, so a warning here would repeat each time.
+            _LOGGER.debug("Hourly data for %s not found — will retry", day)
+            return None
+        except InvalidCredentialsError as exc:
+            # The session expired mid-run and could not be renewed.
+            raise ConfigEntryAuthFailed(
+                "Greenchoice refused the stored credentials"
+            ) from exc
+
+        items = sorted(consumptions.periods, key=lambda x: x.consumed_on)
         electricity_items = [item for item in items if item.electricity]
         gas_items = [item for item in items if item.gas]
 
@@ -223,29 +242,23 @@ class GreenchoiceSensor(
         self._attr_state_class = SensorStateClass.TOTAL
         self._attr_device_class = sensor_info.device_class
         self._attr_native_unit_of_measurement = sensor_info.unit
+        self._update_from_coordinator()
 
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        if not self.coordinator.data:
-            return None
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Take this sensor's values from the new coordinator data."""
+        self._update_from_coordinator()
+        super()._handle_coordinator_update()
 
-        if not hasattr(self.coordinator.data, self._measurement_type):
-            return None
+    def _update_from_coordinator(self) -> None:
+        """Copy the measurement and its reading date from the coordinator data."""
+        data = self.coordinator.data
+        if not data:
+            self._attr_native_value = None
+            self._attr_extra_state_attributes = {}
+            return
 
-        return getattr(self.coordinator.data, self._measurement_type)
-
-    @property
-    def extra_state_attributes(self):
-        """Return the state attributes."""
-        if not self.coordinator.data:
-            return None
-
-        if not hasattr(self.coordinator.data, self._measurement_date_key):
-            return None
-
-        return {
-            "measurement_date": getattr(
-                self.coordinator.data, self._measurement_date_key
-            )
+        self._attr_native_value = getattr(data, self._measurement_type, None)
+        self._attr_extra_state_attributes = {
+            "measurement_date": getattr(data, self._measurement_date_key, None)
         }

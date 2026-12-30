@@ -3,15 +3,18 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.const import CONF_EMAIL, CONF_NAME, CONF_PASSWORD
 from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.greenchoice.api import ApiError
+from custom_components.greenchoice.auth import InvalidCredentialsError, LoginError
 from custom_components.greenchoice.config_flow import GreenchoiceConfigFlow
 from custom_components.greenchoice.const import (
     CONF_AGREEMENT_ID,
     CONF_CUSTOMER_NUMBER,
     CONF_PROFILE,
+    DOMAIN,
 )
 from custom_components.greenchoice.model import Account
 
@@ -86,6 +89,73 @@ async def test_form_user_step_cannot_connect(flow):
     assert result["type"] == FlowResultType.FORM
     assert result["step_id"] == "user"
     assert result["errors"] == {"base": "cannot_connect"}
+
+
+def _login(side_effect=None):
+    """Stub the login itself: *side_effect* is what Greenchoice answers."""
+    return patch(
+        "custom_components.greenchoice.auth.Auth.refresh_session",
+        new=AsyncMock(side_effect=side_effect),
+    )
+
+
+async def test_form_user_step_invalid_credentials(flow):
+    with _login(InvalidCredentialsError("refused")):
+        result = await flow.async_step_user(
+            {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "wrong"}
+        )
+
+    assert result["step_id"] == "user"
+    assert result["errors"] == {"base": "invalid_auth"}
+
+
+async def test_reauth_replaces_only_the_password(
+    recorder_mock, hass, enable_custom_integrations
+):
+    """Asked once, refused, unreachable, then accepted and stored."""
+    data = {
+        CONF_NAME: "My Home",
+        CONF_EMAIL: "test@example.com",
+        CONF_PASSWORD: "old-password",
+        CONF_CUSTOMER_NUMBER: 2222,
+        CONF_AGREEMENT_ID: 1111,
+    }
+    entry = MockConfigEntry(domain=DOMAIN, data=data)
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    schema = result["data_schema"]
+    assert schema is not None
+    assert set(schema.schema) == {CONF_PASSWORD}
+    placeholders = result["description_placeholders"] or {}
+    assert placeholders[CONF_EMAIL] == "test@example.com"
+
+    for failure, error in (
+        (InvalidCredentialsError("refused"), "invalid_auth"),
+        (LoginError("Authentication failed: 500"), "cannot_connect"),
+    ):
+        with _login(failure):
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONF_PASSWORD: "still-wrong"}
+            )
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": error}
+        assert entry.data == data
+
+    with (
+        _login(),
+        patch("custom_components.greenchoice.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "new-password"}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data == {**data, CONF_PASSWORD: "new-password"}
 
 
 @pytest.mark.asyncio
