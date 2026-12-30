@@ -14,7 +14,7 @@ from aioresponses import CallbackResult, aioresponses
 from homeassistant.const import CONF_NAME
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.greenchoice.api import BASE_URL
+from custom_components.greenchoice.api import BASE_URL, SUPPLIER_TZ
 from custom_components.greenchoice.const import DOMAIN
 from custom_components.greenchoice.ha_external_statistics import (
     external_statistic as _ext_stat_mod,
@@ -289,6 +289,7 @@ def mock_api(
             supply_ended: bool = False,
             supply_ended_dated: bool = True,
             consumptions: dict | None = None,
+            meter_readings: dict | None = None,
         ):
             mocker.patch(
                 "custom_components.greenchoice.auth.Auth.refresh_session",
@@ -322,13 +323,20 @@ def mock_api(
                 repeat=True,
             )
 
-            mocked.get(
-                (
-                    f"{BASE_URL}/api/v2/customers/2222/agreements/1111/meter-readings/"
-                    f"{datetime.datetime.now(datetime.UTC).year}/"
-                ),
-                payload=meters_response if has_gas else meters_response_without_gas,
-            )
+            # meter_readings is a dict of {year: payload}; a None payload answers
+            # that year with a 404. By default only the current year is served.
+            if meter_readings is None:
+                meter_readings = {
+                    datetime.datetime.now(SUPPLIER_TZ).year: (
+                        meters_response if has_gas else meters_response_without_gas
+                    )
+                }
+            for year, year_payload in meter_readings.items():
+                mocked.get(
+                    f"{BASE_URL}/api/v2/customers/2222/agreements/1111/meter-readings/{year}/",
+                    payload=year_payload,
+                    status=404 if year_payload is None else 200,
+                )
 
             rate_details_url = re.compile(
                 re.escape(BASE_URL)

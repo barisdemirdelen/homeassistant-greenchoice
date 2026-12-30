@@ -1,5 +1,5 @@
 import logging
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import TypeVar
 from zoneinfo import ZoneInfo
 
@@ -26,7 +26,8 @@ BASE_URL = "https://mijn.greenchoice.nl"
 
 # Rates change on Dutch calendar days, so "today" must be local to the
 # supplier: between midnight and 01:00/02:00 CET/CEST, UTC is still yesterday
-# and would return the previous day's rate on a tariff-change date.
+# and would return the previous day's rate on a tariff-change date. Meter
+# readings are requested per calendar year, with the same boundary.
 SUPPLIER_TZ = ZoneInfo("Europe/Amsterdam")
 
 T = TypeVar("T", bound=BaseModel)
@@ -46,11 +47,11 @@ class ApiError(Exception):
 class NotFoundError(Exception):
     """A 404 the caller asked to see.
 
-    Most endpoints treat 404 as "nothing here" and get an empty response, but
+    By default a 404 reads as "nothing here" and gives an empty response, but
     for rate-details a 404 is the answer: no agreement covers the requested
     date. For consumptions, empty days are a 200, so a 404 is worth seeing.
     Collapsing either would make the case indistinguishable from a retired
-    endpoint.
+    endpoint. For meter readings, a 404 means trying the previous year.
     """
 
 
@@ -140,7 +141,7 @@ class GreenchoiceApi:
 
     @staticmethod
     def _on_404(endpoint: str, raise_not_found: bool) -> dict:
-        """Most endpoints read 404 as "nothing here"; some callers need to see it."""
+        """A 404 reads as "nothing here", unless the caller asks to see it."""
         if raise_not_found:
             raise NotFoundError(endpoint)
         return {}
@@ -188,18 +189,34 @@ class GreenchoiceApi:
         self.agreement_id = preferences.agreement_id
 
     async def get_meter_readings(self) -> MeterReadings:
+        """This year's meter readings, or last year's while this year has none.
 
+        Readings arrive a day or two late, so every new year starts empty.
+        """
         if not self.customer_number or not self.agreement_id:
             raise ApiError("Can not find customer_number or agreement_id for request")
 
-        meter_json = await self.request(
-            MeterReadings.Request(
-                customer_number=self.customer_number,
-                agreement_id=self.agreement_id,
-                year=datetime.now(UTC).year,
-            ).build_url(),
-        )
-        return MeterReadings.model_validate(meter_json)
+        this_year = datetime.now(SUPPLIER_TZ).year
+        readings: MeterReadings | None = None
+        for year in (this_year, this_year - 1):
+            try:
+                meter_json = await self.request(
+                    MeterReadings.Request(
+                        customer_number=self.customer_number,
+                        agreement_id=self.agreement_id,
+                        year=year,
+                    ).build_url(),
+                    raise_not_found=True,
+                )
+            except NotFoundError:
+                continue
+            readings = MeterReadings.model_validate(meter_json)
+            if readings.last_electricity_reading or readings.last_gas_reading:
+                return readings
+
+        if readings is None:
+            raise ApiError(f"No meter readings for {this_year - 1} or {this_year}")
+        return readings
 
     async def get_rates(self) -> Rates:
         """Rates in effect today.

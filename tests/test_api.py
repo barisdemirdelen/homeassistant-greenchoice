@@ -117,6 +117,114 @@ async def test_update_request_with_agreement_id(
     }
 
 
+def _meter_readings(year: int, *rows: tuple[str, int | None, int | None]) -> dict:
+    """A meter-readings response; *rows* are (date, normal consumption, gas)."""
+    readings = [
+        {
+            "readingDate": f"{day}T00:00:00",
+            "normalConsumption": normal,
+            "offPeakConsumption": None,
+            "normalFeedIn": None,
+            "offPeakFeedIn": None,
+            "gas": gas,
+        }
+        for day, normal, gas in rows
+    ]
+    return {
+        "year": year,
+        "hasElectricity": True,
+        "hasGas": True,
+        "months": [{"month": 1, "readings": readings}] if readings else [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_meter_readings_follow_the_dutch_calendar_year(mock_api, freezer):
+    """At 00:30 on 1 January in the Netherlands, UTC is still in the old year."""
+    freezer.move_to("2026-12-31T23:30:00Z")
+    mock_api(
+        meter_readings={
+            2026: _meter_readings(2026, ("2026-12-31", 100, 10)),
+            2027: _meter_readings(2027, ("2027-01-01", 105, 12)),
+        }
+    )
+
+    async with GreenchoiceApi("fake_user", "fake_password") as greenchoice_api:
+        result = await greenchoice_api.update()
+
+    assert result.electricity_consumption_normal == 105
+    assert result.electricity_reading_date == datetime.datetime(2027, 1, 1)
+    assert result.gas_consumption == 12
+    assert result.gas_reading_date == datetime.datetime(2027, 1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "new_year", [_meter_readings(2027), None], ids=["no readings", "404"]
+)
+async def test_last_years_readings_stay_until_the_new_year_has_any(
+    mock_api, freezer, new_year
+):
+    """Readings arrive a day or two late, so a new year starts without them."""
+    freezer.move_to("2027-01-01T12:00:00Z")
+    mock_api(
+        meter_readings={
+            2026: _meter_readings(2026, ("2026-12-30", 99, 9), ("2026-12-31", 100, 10)),
+            2027: new_year,
+        }
+    )
+
+    async with GreenchoiceApi("fake_user", "fake_password") as greenchoice_api:
+        result = await greenchoice_api.update()
+
+    assert result.electricity_consumption_normal == 100
+    assert result.electricity_reading_date == datetime.datetime(2026, 12, 31)
+    assert result.gas_consumption == 10
+    assert result.gas_reading_date == datetime.datetime(2026, 12, 31)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("normal", "gas"), [(105, None), (None, 12)], ids=["electricity", "gas"]
+)
+async def test_one_fuel_is_enough_to_move_to_the_new_year(
+    mock_api, freezer, normal, gas
+):
+    """A single-fuel agreement must not stay on last year's readings."""
+    freezer.move_to("2027-01-03T12:00:00Z")
+    mock_api(
+        meter_readings={
+            2026: _meter_readings(2026, ("2026-12-31", 100, 10)),
+            2027: _meter_readings(2027, ("2027-01-01", normal, gas)),
+        }
+    )
+
+    async with GreenchoiceApi("fake_user", "fake_password") as greenchoice_api:
+        result = await greenchoice_api.update()
+
+    assert result.electricity_consumption_normal == normal
+    assert result.gas_consumption == gas
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "this_year", [_meter_readings(2027), None], ids=["no readings", "404"]
+)
+async def test_missing_meter_readings_leave_the_prices_working(
+    mock_api, freezer, this_year
+):
+    """A new customer has no readings yet, and none last year either."""
+    freezer.move_to("2027-01-01T12:00:00Z")
+    mock_api(meter_readings={2026: None, 2027: this_year})
+
+    async with GreenchoiceApi("fake_user", "fake_password") as greenchoice_api:
+        result = await greenchoice_api.update()
+
+    assert result.electricity_consumption_normal is None
+    assert result.gas_consumption is None
+    assert result.gas_price == 0.8
+
+
 @pytest.mark.asyncio
 async def test_update_request_gas_only(mock_api):
     """A gas-only agreement still reports a gas price.
